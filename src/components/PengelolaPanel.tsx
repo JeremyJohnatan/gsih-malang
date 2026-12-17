@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  DownloadCloud,
   ExternalLink,
   Eye,
   EyeOff,
@@ -65,6 +66,7 @@ import {
   AUTHORIZED_MALANG_SHEET_EMAILS,
   DEFAULT_MALANG_SPREADSHEET_ID,
   pushBookingsToMalangSheet,
+  readMalangSheetEvents,
 } from '../services/googleSheets.ts';
 
 interface PengelolaPanelProps {
@@ -638,8 +640,10 @@ export function PengelolaPanel({
   const [sheetSyncLoading, setSheetSyncLoading] = useState(false);
   const [sheetSyncNotice, setSheetSyncNotice] = useState('');
   const [directSheetSyncing, setDirectSheetSyncing] = useState(false);
+  const [sheetPullLoading, setSheetPullLoading] = useState(false);
   const [sheetWriteConfirmOpen, setSheetWriteConfirmOpen] = useState(false);
 
+  const sheetPullBusyRef = useRef(false);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const topScrollRef = useRef<HTMLDivElement | null>(null);
   const topSpacerRef = useRef<HTMLDivElement | null>(null);
@@ -745,6 +749,16 @@ export function PengelolaPanel({
       void loadAdminData(token);
     }
   }, [isOpen, token, refreshTrigger, loadAdminData]);
+
+  // Google Sheets tidak menyediakan webhook masuk (sheet -> app), jadi perubahan
+  // di sheet ditarik lewat polling saat panel pengelola terbuka dan sesi Google aktif.
+  useEffect(() => {
+    if (!isOpen || !token || !gcalConnected) return;
+    const intervalId = window.setInterval(() => {
+      if (!sheetPullBusyRef.current) void handlePullFromMalangSheet();
+    }, 60000);
+    return () => window.clearInterval(intervalId);
+  }, [isOpen, token, gcalConnected]);
 
   useEffect(() => {
     if (!isOpen || !token || activeTab !== 'spreadsheet') return;
@@ -1271,6 +1285,70 @@ export function PengelolaPanel({
     }
   }
 
+  async function handlePullFromMalangSheet() {
+    if (!token) return;
+    const accessToken = getGoogleCalendarToken();
+    if (!accessToken) {
+      setGcalConnected(false);
+      setActionError(
+        'Sesi Google belum aktif. Klik "Sign in with Google" terlebih dahulu.',
+      );
+      return;
+    }
+
+    setSheetPullLoading(true);
+    sheetPullBusyRef.current = true;
+    setActionError('');
+    setSheetSyncNotice('');
+    try {
+      const sheet = await readMalangSheetEvents(
+        accessToken,
+        settings.googleSpreadsheetId,
+      );
+      const res = await fetch('/api/admin/bookings/sync-from-sheet', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ events: sheet.events }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        updated?: string[];
+        created?: string[];
+        deleted?: string[];
+        skipped?: number;
+        bookings?: BookingRecord[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setActionError(data.error || 'Gagal menarik data dari sheet Malang.');
+        return;
+      }
+      if (data.bookings) setBookings(data.bookings);
+      const parts = [
+        `${data.updated?.length ?? 0} diperbarui`,
+        `${data.created?.length ?? 0} baru ditambahkan`,
+        `${data.deleted?.length ?? 0} dihapus`,
+      ];
+      if ((data.skipped ?? 0) > 0) parts.push(`${data.skipped} baris dilewati`);
+      setSheetSyncNotice(
+        `Tarik dari Sheet Malang (Sheet → Website): ${parts.join(', ')}.`,
+      );
+      onBookingsChanged();
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca data dari Google Sheet tab Malang.',
+      );
+    } finally {
+      setSheetPullLoading(false);
+      sheetPullBusyRef.current = false;
+    }
+  }
+
   async function handleCreateSpecialBooking(e: React.FormEvent) {
     e.preventDefault();
     if (!token) return;
@@ -1766,6 +1844,21 @@ export function PengelolaPanel({
                       {directSheetSyncing
                         ? 'Mengirim ke Sheet...'
                         : `Update ke Sheet Malang (${bookings.filter((b) => !b.id.startsWith('seed-')).length})`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePullFromMalangSheet}
+                    disabled={sheetPullLoading || directSheetSyncing}
+                    title="Tarik perubahan terbaru dari tab sheet Malang ke website"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#006DB0] bg-white px-3.5 text-xs font-semibold text-[#006DB0] hover:bg-blue-50 disabled:opacity-60"
+                  >
+                    <DownloadCloud
+                      className={`h-3.5 w-3.5 ${sheetPullLoading ? 'animate-pulse' : ''}`}
+                    />
+                    <span>
+                      {sheetPullLoading ? 'Menarik dari Sheet...' : 'Tarik dari Sheet Malang'}
                     </span>
                   </button>
 
