@@ -26,6 +26,7 @@ import {
   DEFAULT_MALANG_SPREADSHEET_ID,
   DEFAULT_SETTINGS,
   type StoredConfig,
+  normalizeLegacyBookingStatus,
   VALID_EVENT_TYPES,
   VALID_LAYOUTS,
   VALID_PARTICIPANT_TYPES,
@@ -348,6 +349,184 @@ function asyncHandler(
 ): express.RequestHandler {
   return (req, res, next) => {
     Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+// Row hasil pembacaan sheet Malang dari browser (readMalangSheetEvents di services/googleSheets.ts).
+// Didefinisikan ulang di sini supaya server tidak meng-import modul browser (firebase).
+interface SheetSyncRow {
+  rowNumber: number;
+  bookingCode?: string;
+  startDate: string;
+  endDate: string;
+  eventName: string;
+  eventDescription?: string;
+  status: string;
+  eventType: string;
+  space: string;
+  targetParticipant: number;
+  participantType?: string;
+  startTime: string;
+  endTime: string;
+  organizer: string;
+  picGsih: string;
+  renterName: string;
+  renterPhone: string;
+  renterEmail: string;
+  documentUrl?: string;
+}
+
+function matchEnumValue<T extends string>(
+  raw: unknown,
+  valid: readonly T[],
+  fallback: T,
+): T {
+  const v = String(raw ?? '').trim().toLowerCase();
+  return valid.find((x) => x.toLowerCase() === v) ?? fallback;
+}
+
+function mapSheetSpaceToRoom(space: unknown): RoomType {
+  const s = String(space ?? '').toLowerCase();
+  if (s.includes('meeting')) return 'Meeting Room';
+  if (s.includes('komunal') || s.includes('communal')) return 'Komunal Area';
+  return 'All Area';
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HHMM_RE = /^\d{2}:\d{2}$/;
+
+function isValidSheetSyncRow(row: SheetSyncRow): boolean {
+  return (
+    row &&
+    typeof row.eventName === 'string' &&
+    row.eventName.trim() !== '' &&
+    ISO_DATE_RE.test(String(row.startDate || '')) &&
+    HHMM_RE.test(String(row.startTime || '')) &&
+    HHMM_RE.test(String(row.endTime || ''))
+  );
+}
+
+function sheetRowToRecord(
+  row: SheetSyncRow,
+  existing: BookingRecord | null,
+  bookingCode: string,
+): BookingRecord {
+  const base: BookingRecord =
+    existing ??
+    ({
+      id: crypto.randomUUID(),
+      bookingCode,
+      createdAt: new Date().toISOString(),
+      agreedTerms: true,
+      signatureDataUrl: '',
+      googleCalendarEventId: undefined,
+      googleCalendarHtmlLink: undefined,
+      adminNote: undefined,
+    } as BookingRecord);
+
+  const room = mapSheetSpaceToRoom(row.space);
+  const startDate = String(row.startDate);
+  const endDate =
+    ISO_DATE_RE.test(String(row.endDate || '')) && String(row.endDate) >= startDate
+      ? String(row.endDate)
+      : existing?.endDate ?? startDate;
+  const startTime = HHMM_RE.test(String(row.startTime)) ? String(row.startTime) : existing?.startTime ?? '09:00';
+  const endTime = HHMM_RE.test(String(row.endTime)) ? String(row.endTime) : existing?.endTime ?? '17:00';
+
+  return {
+    ...base,
+    bookingCode,
+    organizationName: String(row.organizer || '').trim() || base.organizationName,
+    eventName: String(row.eventName || '').trim() || base.eventName,
+    eventDescription:
+      row.eventDescription !== undefined ? row.eventDescription : base.eventDescription,
+    eventType: matchEnumValue(row.eventType, VALID_EVENT_TYPES, base.eventType),
+    startDate,
+    endDate,
+    startTime,
+    endTime,
+    participantCount:
+      Number(row.targetParticipant) > 0 ? Number(row.targetParticipant) : base.participantCount,
+    picGsih: matchEnumValue(row.picGsih, VALID_PICS, base.picGsih),
+    room,
+    layout: room === 'Meeting Room' ? undefined : base.layout,
+    participantType: row.participantType
+      ? matchEnumValue(row.participantType, VALID_PARTICIPANT_TYPES, base.participantType)
+      : base.participantType,
+    renterName: String(row.renterName || '').trim() || base.renterName,
+    renterPhone: String(row.renterPhone || '').trim() || base.renterPhone,
+    renterEmail: String(row.renterEmail || '').trim() || base.renterEmail,
+    documentUrl:
+      row.documentUrl !== undefined ? row.documentUrl : base.documentUrl,
+    status: normalizeLegacyBookingStatus(row.status),
+    spreadsheetSynced: true,
+  };
+}
+
+interface SheetSyncSummary {
+  updated: string[];
+  created: string[];
+  deleted: string[];
+  skipped: number;
+  totalRows: number;
+  bookings: BookingRecord[];
+}
+
+async function reconcileSheetEvents(rawEvents: unknown[]): Promise<SheetSyncSummary> {
+  const rows = (Array.isArray(rawEvents) ? rawEvents : []).filter(
+    (r): r is SheetSyncRow => isValidSheetSyncRow(r as SheetSyncRow),
+  );
+  const skipped = (Array.isArray(rawEvents) ? rawEvents.length : 0) - rows.length;
+
+  const bookings = await getBookings();
+  const byCode = new Map(
+    bookings.map((b) => [b.bookingCode.trim().toUpperCase(), b] as const),
+  );
+  const sheetCodes = new Set<string>();
+  const updated: string[] = [];
+  const created: string[] = [];
+  let skippedNoCode = 0;
+
+  for (const row of rows) {
+    const code = String(row.bookingCode || '').trim();
+    if (!code) {
+      skippedNoCode += 1;
+      continue;
+    }
+    const key = code.toUpperCase();
+    sheetCodes.add(key);
+    const existing = byCode.get(key) ?? null;
+    const record = sheetRowToRecord(row, existing, code);
+    if (existing) {
+      await updateBooking(record);
+      updated.push(code);
+    } else {
+      await createBooking(record);
+      created.push(code);
+    }
+  }
+
+  // Hapus booking yang sebelumnya tersinkron ke sheet tapi barisnya sudah dihapus di sheet.
+  // Booking lokal (belum pernah tersinkron) dan data contoh (seed-) tidak pernah dihapus.
+  const deleted: string[] = [];
+  for (const b of bookings) {
+    if (
+      b.spreadsheetSynced &&
+      !b.id.startsWith('seed-') &&
+      !sheetCodes.has(b.bookingCode.trim().toUpperCase())
+    ) {
+      await deleteBooking(b.id);
+      deleted.push(b.bookingCode);
+    }
+  }
+
+  return {
+    updated,
+    created,
+    deleted,
+    skipped: skipped + skippedNoCode,
+    totalRows: rows.length,
+    bookings: await getBookings(),
   };
 }
 
@@ -1140,6 +1319,37 @@ export function createApiApp(): express.Express {
 
       const updated = await markBookingsSheetSynced(ids);
       res.json({ ok: true, bookings: updated });
+    }),
+  );
+
+  app.post(
+    '/api/admin/bookings/sync-from-sheet',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const body = (req.body || {}) as { events?: unknown[] };
+      const summary = await reconcileSheetEvents(body.events ?? []);
+      res.json({ ok: true, ...summary });
+    }),
+  );
+
+  // Hook masuk dari Google Apps Script di dalam spreadsheet (onEdit/onChange -> kirim ulang isi tab Malang).
+  // Diproteksi shared secret (SHEET_HOOK_SECRET), bukan token admin.
+  app.post(
+    '/api/sheet-hook',
+    asyncHandler(async (req, res) => {
+      const secret = process.env.SHEET_HOOK_SECRET?.trim() || '';
+      if (!secret) {
+        res.status(404).json({ error: 'Sheet hook belum dikonfigurasi di server.' });
+        return;
+      }
+      const provided = String(req.headers['x-sheet-hook-secret'] || '');
+      if (!timingSafeEqualString(provided, secret)) {
+        res.status(403).json({ error: 'Secret sheet hook tidak valid.' });
+        return;
+      }
+      const body = (req.body || {}) as { events?: unknown[] };
+      const summary = await reconcileSheetEvents(body.events ?? []);
+      res.json({ ok: true, ...summary });
     }),
   );
 
