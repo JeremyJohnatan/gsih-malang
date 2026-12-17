@@ -1,0 +1,11 @@
+node_modules/
+build/
+dist/
+coverage/
+.vercel/
+.DS_Store
+*.log
+*.zip
+.env*
+!.env.example
+data/config.json

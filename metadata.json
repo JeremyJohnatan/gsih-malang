@@ -1,0 +1,6 @@
+{
+  "name": "Calendar Innovation Hub GSIH",
+  "description": "Platform informasi ketersediaan ruangan dan booking mandiri Garuda Spark Innovation Hub Malang (GSIH x Malang Creative Center).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

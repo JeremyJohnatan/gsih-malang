@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Blinker", sans-serif;
+  --font-sans: "Plus Jakarta Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.gsih-gradient {
+  background: linear-gradient(135deg, #006DB0 0%, #00ADE5 100%);
+}
+
+.gsih-gradient-subtle {
+  background: linear-gradient(135deg, rgba(0, 109, 176, 0.08) 0%, rgba(0, 173, 229, 0.08) 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.gsih-scrollbar-x {
+  scrollbar-width: auto;
+  scrollbar-color: #64748b #e2e8f0;
+}
+
+.gsih-scrollbar-x::-webkit-scrollbar {
+  height: 12px;
+}
+
+.gsih-scrollbar-x::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 9999px;
+}
+
+.gsih-scrollbar-x::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+  border: 2px solid #f1f5f9;
+  cursor: pointer;
+}
+
+.gsih-scrollbar-x::-webkit-scrollbar-thumb:hover {
+  background: #006DB0;
+}
+
