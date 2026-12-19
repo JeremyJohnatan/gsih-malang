@@ -538,7 +538,7 @@ export async function pushBookingsToMalangSheet(
   accessToken: string,
   spreadsheetIdOrUrl: string | undefined,
   bookings: BookingRecord[],
-): Promise<{ updatedCount: number; insertedCount: number }> {
+): Promise<{ updatedCount: number; insertedCount: number; warning?: string }> {
   const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
   const { actualSheetTitle } = await verifyMalangSheetExists(
     accessToken,
@@ -571,22 +571,33 @@ export async function pushBookingsToMalangSheet(
   const headers = buildHeaderIndexMap(rows[headerRowIdx] || []);
   const eventColIdx = headers['event name'];
   const dateColIdx = headers['date start'];
+  const bookingCodeColIdx = headers['booking code'] ?? headers['kode booking'];
   if (eventColIdx === undefined || dateColIdx === undefined) {
     throw new Error(`Kolom "Event Name" atau "Date Start" tidak ditemukan pada sheet "${actualSheetTitle}".`);
   }
 
   let lastDataRowNumber = headerRowIdx + 1;
   const existingKeyToRow = new Map<string, number>();
+  const existingCodeToRow = new Map<string, number>();
+  const existingRowToCode = new Map<number, string>();
 
   for (let i = headerRowIdx + 1; i < rows.length; i += 1) {
     const row = rows[i] || [];
-    const evName = getCell(row, headers, 'event name');
+    const evName = getCell(row, headers, 'event name').trim();
     const stDate = parseSheetDateToIso(getCell(row, headers, 'date start'));
+    const bookingCode =
+      getCell(row, headers, 'booking code') ||
+      getCell(row, headers, 'kode booking');
     if (evName || stDate) {
       lastDataRowNumber = i + 1;
     }
     if (evName && stDate) {
       existingKeyToRow.set(`${evName.toLowerCase()}__${stDate}`, i + 1);
+    }
+    if (bookingCode.trim()) {
+      const codeKey = bookingCode.trim().toUpperCase();
+      existingCodeToRow.set(codeKey, i + 1);
+      existingRowToCode.set(i + 1, codeKey);
     }
   }
 
@@ -597,7 +608,15 @@ export async function pushBookingsToMalangSheet(
 
   for (const b of bookings) {
     const key = `${b.eventName.trim().toLowerCase()}__${b.startDate}`;
-    const existingRow = existingKeyToRow.get(key);
+    const bookingCode = b.bookingCode.trim().toUpperCase();
+    const fallbackRow = existingKeyToRow.get(key);
+    const existingRow =
+      existingCodeToRow.get(bookingCode) ??
+      (fallbackRow &&
+      (!existingRowToCode.has(fallbackRow) ||
+        existingRowToCode.get(fallbackRow) === bookingCode)
+        ? fallbackRow
+        : undefined);
     const targetRow = existingRow ?? nextAppendRow;
     if (!existingRow) {
       nextAppendRow += 1;
@@ -605,6 +624,9 @@ export async function pushBookingsToMalangSheet(
     } else {
       updatedCount += 1;
     }
+    existingKeyToRow.set(key, targetRow);
+    existingCodeToRow.set(bookingCode, targetRow);
+    existingRowToCode.set(targetRow, bookingCode);
 
     const isInternalGsih = /gsih|garuda\s*spark/i.test(b.organizationName);
     const spaceVal =
@@ -662,10 +684,23 @@ export async function pushBookingsToMalangSheet(
         values: [[val]],
       });
     }
+
+    if (bookingCodeColIdx !== undefined) {
+      const letter = colIndexToLetter(bookingCodeColIdx);
+      valueUpdates.push({
+        range: `${sheetPrefix}!${letter}${targetRow}`,
+        values: [[b.bookingCode]],
+      });
+    }
   }
 
+  const warning =
+    bookingCodeColIdx === undefined
+      ? 'Kolom Booking Code/Kode Booking belum ada. Tambahkan kolom tersebut di sheet agar kode ikut tersinkron.'
+      : undefined;
+
   if (valueUpdates.length === 0) {
-    return { updatedCount: 0, insertedCount: 0 };
+    return { updatedCount: 0, insertedCount: 0, warning };
   }
 
   const batchRes = await fetch(
@@ -701,5 +736,5 @@ export async function pushBookingsToMalangSheet(
     throw new Error(errText || `Gagal menyimpan pembaruan ke Google Sheet ${TARGET_SHEET_NAME}.`);
   }
 
-  return { updatedCount, insertedCount };
+  return { updatedCount, insertedCount, warning };
 }

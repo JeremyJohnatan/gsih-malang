@@ -36,15 +36,17 @@ dan **tidak diubah** oleh script ini.
 - Agar terasa realtime namun tidak spam: jika sudah lebih dari 15 detik sejak sinkron terakhir, perubahan **langsung dikirim** ke aplikasi; jika masih dalam jendela 15 detik (sesi edit beruntun), perubahan cukup ditandai flag `SYNC_DIRTY` dan trigger time-driven `syncIfDirty` (tiap 1 menit — batas minimum trigger Apps Script) yang mengirim sisanya. Jadi satu edit terasa instan, edit bertubi-tubi paling lambat tersinkron 1 menit.
 - Setiap pengiriman membaca seluruh tab `Malang`, lalu POST JSON `{ events: [...] }` ke `/api/sheet-hook` dengan header `x-sheet-hook-secret`.
 - Server memvalidasi secret (bandingkan aman via timing-safe compare), lalu rekonsiliasi:
-  - baris dengan `bookingCode` yang sudah ada → **update**,
-  - baris baru → **tambah** booking baru (`spreadsheetSynced: true`),
-  - booking yang sebelumnya tersinkron (`spreadsheetSynced: true`) tapi barisnya hilang dari sheet → **hapus**. Booking lokal yang belum pernah tersinkron dan data contoh (`seed-`) tidak pernah dihapus.
-- Balasan server: `{ ok, updated: [...], created: [...], deleted: [...], skipped, totalRows, bookings }`. Jika HTTP 200, flag `SYNC_DIRTY` dihapus; jika gagal, akan dicoba lagi pada tick berikutnya.
+  - pencocokan mengutamakan `bookingCode`; jika tidak tersedia, fallback memakai nama event (trim/lowercase), tanggal mulai, dan jam mulai,
+  - baris baru → **tambah** booking baru (`spreadsheetSynced: true`); baris tanpa kode yang tidak cocok mendapat kode booking baru,
+  - booking tersinkron (`spreadsheetSynced: true`) yang tidak cocok dengan baris mana pun dapat **dihapus**. Baris sheet kosong/tidak valid membatalkan sinkronisasi; booking lokal yang belum pernah tersinkron dan data contoh (`seed-`) tidak dihapus,
+  - jika fallback menemukan lebih dari satu booking, baris dilewati dan semua kandidat dilindungi dari penghapusan,
+  - jika kandidat hapus melebihi 30% dari booking tersinkron, sinkronisasi hook dibatalkan dan dicatat di log server. Hook tidak menerima konfirmasi penghapusan.
+- Balasan normal server: `{ ok, updated: [...], created: [...], deleted: [...], skipped, totalRows, bookings }`. Endpoint admin manual juga mendukung `{ dryRun: true }` untuk melihat daftar perubahan tanpa menyimpan, dan `{ confirmDelete: true }` untuk menyetujui penghapusan di atas ambang 30%. Jika hook mendapat HTTP 200, flag `SYNC_DIRTY` dihapus; jika gagal/terblokir, Apps Script akan mencoba lagi pada tick berikutnya.
 
 ## Catatan
 
 - Baris dengan `place`/`space` mengandung "external" dilewati (sama seperti perilaku baca di aplikasi).
-- Baris tanpa `booking code` dihitung sebagai `skipped`.
+- Untuk Website → Sheet, tambahkan kolom `Booking Code` atau `Kode Booking` secara manual. Push tidak membuat kolom otomatis; bila kolom belum ada, data tetap dikirim dan UI menampilkan peringatan. Pembacaan Google Sheets API tidak membaca cell note, jadi kode harus berada di kolom nilai agar cocok lewat kode.
 - Nilai `status` di sheet dipetakan ke status aplikasi (mis. `Disetujui` → `Approved`, `Ditolak` → `Rejected`); nilai kos/tidak dikenal menjadi `Need Approval` untuk booking baru.
 - Tombol **"Tarik dari Sheet Malang"** di Panel Pengelola (tab Spreadsheet) tetap tersedia sebagai penarikan manual, dan panel juga melakukan polling otomatis tiap 60 detik saat sesi Google aktif — berguna bila trigger Apps Script belum terpasang.
 - Jika ingin menonaktifkan hook: kosongkan `SHEET_HOOK_SECRET` di server (endpoint akan menjawab 404) atau hapus trigger `syncIfDirty`.

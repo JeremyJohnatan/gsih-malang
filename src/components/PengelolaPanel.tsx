@@ -51,6 +51,7 @@ import {
   getMaxBookingCapacity,
   HOURLY_TIMELINE_SLOTS,
   normalizePhoneForWhatsApp,
+  type HolidayCalendar,
   timeToMinutes,
   toDateKey,
 } from '../utils/calendar.ts';
@@ -71,6 +72,8 @@ import {
 
 interface PengelolaPanelProps {
   isOpen: boolean;
+  holidays: HolidayCalendar;
+  operationalHolidayOverrides: readonly string[];
   refreshTrigger?: number;
   onClose: () => void;
   onBookingsChanged: () => void;
@@ -552,6 +555,8 @@ function formatIsoDate_(val) {
 
 export function PengelolaPanel({
   isOpen,
+  holidays,
+  operationalHolidayOverrides,
   refreshTrigger = 0,
   onClose,
   onBookingsChanged,
@@ -586,6 +591,7 @@ export function PengelolaPanel({
     googleFormUrl: '',
     googleSheetWebhookUrl: '',
     googleSpreadsheetId: DEFAULT_MALANG_SPREADSHEET_ID,
+    operationalHolidayOverrides: [],
     autoResponseTemplate: DEFAULT_APPROVED_AUTO_RESPONSE,
     autoResponseRejectedTemplate: DEFAULT_REJECTED_AUTO_RESPONSE,
     autoResponseRescheduleTemplate: DEFAULT_RESCHEDULE_AUTO_RESPONSE,
@@ -1177,7 +1183,7 @@ export function PengelolaPanel({
       }
       setSettings(data.settings);
       setSettingsDirty(false);
-      setSettingsNotice('Pengaturan & Template Auto-Respon WhatsApp berhasil disimpan.');
+      setSettingsNotice('Pengaturan dan pengecualian tanggal merah berhasil disimpan.');
       onSettingsChanged();
     } catch {
       setActionError('Gagal menyimpan pengaturan ke server.');
@@ -1271,7 +1277,7 @@ export function PengelolaPanel({
       }
 
       setSheetSyncNotice(
-        `Berhasil update satu arah (Website → Sheet Malang): ${result.updatedCount} baris diperbarui, ${result.insertedCount} baris baru ditambahkan.`,
+        `Berhasil update satu arah (Website → Sheet Malang): ${result.updatedCount} baris diperbarui, ${result.insertedCount} baris baru ditambahkan.${result.warning ? ` Peringatan: ${result.warning}` : ''}`,
       );
       onBookingsChanged();
     } catch (err) {
@@ -1305,23 +1311,47 @@ export function PengelolaPanel({
         accessToken,
         settings.googleSpreadsheetId,
       );
-      const res = await fetch('/api/admin/bookings/sync-from-sheet', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ events: sheet.events }),
-      });
-      const data = (await res.json()) as {
+      if (sheet.events.length === 0) {
+        setActionError(
+          'Tidak ada event valid yang terbaca dari sheet Malang. Sinkronisasi dibatalkan; data website tidak diubah.',
+        );
+        return;
+      }
+
+      const sendSyncRequest = (confirmDelete: boolean) =>
+        fetch('/api/admin/bookings/sync-from-sheet', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ events: sheet.events, confirmDelete }),
+        });
+
+      let res = await sendSyncRequest(false);
+      let data = (await res.json()) as {
         ok?: boolean;
         updated?: string[];
         created?: string[];
         deleted?: string[];
         skipped?: number;
         bookings?: BookingRecord[];
+        confirmationRequired?: boolean;
+        deletionCount?: number;
+        syncedCount?: number;
         error?: string;
       };
+      if (!res.ok && data.confirmationRequired) {
+        const confirmed = window.confirm(
+          `Sheet akan menghapus ${data.deletionCount ?? data.deleted?.length ?? 0} dari ${data.syncedCount ?? 0} booking tersinkron (lebih dari 30%). Lanjutkan penghapusan?`,
+        );
+        if (!confirmed) {
+          setActionError('Sinkronisasi dibatalkan. Tidak ada perubahan yang diterapkan.');
+          return;
+        }
+        res = await sendSyncRequest(true);
+        data = (await res.json()) as typeof data;
+      }
       if (!res.ok) {
         setActionError(data.error || 'Gagal menarik data dari sheet Malang.');
         return;
@@ -1529,6 +1559,18 @@ export function PengelolaPanel({
         return a.bookingCode.localeCompare(b.bookingCode);
       });
   }, [bookings, statusFilter, searchQuery]);
+
+  const upcomingHolidayEntries = useMemo(
+    () =>
+      Object.entries(holidays)
+        .filter(([date]) => date >= toDateKey(new Date()))
+        .sort(([dateA], [dateB]) => dateA.localeCompare(dateB)),
+    [holidays],
+  );
+  const operationalHolidayOverrideSet = useMemo(
+    () => new Set(settings.operationalHolidayOverrides || []),
+    [settings.operationalHolidayOverrides],
+  );
 
   if (!isOpen) {
     return null;
@@ -2502,9 +2544,90 @@ export function PengelolaPanel({
               </p>
             </div>
 
+            <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <h4 className="text-sm font-bold text-slate-900">
+                Pengecualian Tanggal Merah
+              </h4>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Aktifkan tanggal tertentu agar tetap bisa dibooking meski tercatat
+                sebagai libur nasional/cuti bersama. Perubahan berlaku setelah
+                klik Simpan Pengaturan. Akhir pekan tetap libur operasional.
+              </p>
+              {upcomingHolidayEntries.length > 0 ? (
+                <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
+                  {upcomingHolidayEntries.map(([date, holidayName]) => {
+                    const isOperational =
+                      operationalHolidayOverrideSet.has(date);
+                    const isWeekend =
+                      getDayOperationalInfo(date, holidays).isWeekend;
+                    return (
+                      <label
+                        key={date}
+                        className={`flex items-start gap-3 rounded-lg border border-slate-200 bg-white p-3 ${
+                          isWeekend ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isOperational}
+                          disabled={isWeekend}
+                          onChange={(event) => {
+                            const nextOverrides = new Set(
+                              settings.operationalHolidayOverrides || [],
+                            );
+                            if (event.target.checked) {
+                              nextOverrides.add(date);
+                            } else {
+                              nextOverrides.delete(date);
+                            }
+                            setSettings((current) => ({
+                              ...current,
+                              operationalHolidayOverrides: [
+                                ...nextOverrides,
+                              ].sort(),
+                            }));
+                            setSettingsDirty(true);
+                            setSettingsNotice('');
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#006DB0]"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold text-slate-800">
+                            {formatIndonesianDate(date)}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-slate-600">
+                            {holidayName}
+                          </span>
+                        </span>
+                        <span
+                          className={`shrink-0 text-[11px] font-semibold ${
+                            isWeekend
+                              ? 'text-slate-500'
+                              : isOperational
+                              ? 'text-emerald-700'
+                              : 'text-rose-700'
+                          }`}
+                        >
+                          {isWeekend
+                            ? 'Akhir pekan'
+                            : isOperational
+                              ? 'Dibuka'
+                              : 'Libur'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-3 rounded-lg border border-dashed border-slate-300 bg-white p-3 text-xs text-slate-600">
+                  Tidak ada tanggal merah mendatang yang tersedia dari kalender.
+                </p>
+              )}
+            </section>
+
             {settingsDirty && (
               <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                Ada perubahan template yang belum disimpan. Klik &ldquo;Simpan Pengaturan&rdquo; agar wording terbaru tersimpan.
+                Ada perubahan pengaturan yang belum disimpan. Klik &ldquo;Simpan Pengaturan&rdquo; untuk menerapkannya.
               </p>
             )}
 
@@ -3384,7 +3507,11 @@ export function PengelolaPanel({
                     <span className="font-bold text-slate-800">
                       Cek Slot Tersedia pada {formatIndonesianDate(editForm.startDate)} ({editForm.room})
                     </span>
-                    {!getDayOperationalInfo(editForm.startDate).isOperational && (
+                    {!getDayOperationalInfo(
+                      editForm.startDate,
+                      holidays,
+                      operationalHolidayOverrides,
+                    ).isOperational && (
                       <span className="text-[11px] font-semibold text-amber-700">
                         Hari Libur / Akhir Pekan (Persetujuan Khusus Pengelola)
                       </span>

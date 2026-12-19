@@ -8,7 +8,11 @@ import type {
   PicName,
   RoomType,
 } from '../types/booking.ts';
-import { getDayOperationalInfo, toDateKey } from '../utils/calendar.ts';
+import {
+  getDayOperationalInfo,
+  isValidDateKey,
+  toDateKey,
+} from '../utils/calendar.ts';
 
 export const VALID_ROOMS: RoomType[] = ['Komunal Area', 'Meeting Room', 'All Area'];
 export const VALID_LAYOUTS: LayoutType[] = [
@@ -58,6 +62,7 @@ export const DEFAULT_SETTINGS: AdminHubSettings = {
   googleFormUrl: '',
   googleSheetWebhookUrl: '',
   googleSpreadsheetId: DEFAULT_MALANG_SPREADSHEET_ID,
+  operationalHolidayOverrides: [],
   autoResponseTemplate:
     'Halo {nama_penyewa}, pengajuan peminjaman {ruangan} di Garuda Spark Malang untuk kegiatan "{nama_acara}" ({kode_booking}) pada {tanggal} pukul {jam} telah kami terima dan setujui. Selanjutnya silahkan Anda & Tim membaca SOP pada link berikut: s.id/panduanpengguna untuk kenyamanan bersama. Terima kasih, sampai bertemu di Garuda Spark Malang!',
   autoResponseRejectedTemplate:
@@ -83,6 +88,13 @@ export function normalizeSettings(raw?: Partial<AdminHubSettings> | null): Admin
   const merged: AdminHubSettings = {
     ...DEFAULT_SETTINGS,
     ...(raw || {}),
+    operationalHolidayOverrides: Array.isArray(raw?.operationalHolidayOverrides)
+      ? [...new Set(
+          raw.operationalHolidayOverrides.filter(
+            (date): date is string => isValidDateKey(date),
+          ),
+        )].slice(0, 500)
+      : [],
   };
   if (merged.googleSpreadsheetId === '1Tmr0MDqDu0h7kZo0QRBi2yxLmfUawXQpOr4rlPPhoCo') {
     merged.googleSpreadsheetId = DEFAULT_MALANG_SPREADSHEET_ID;
