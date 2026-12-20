@@ -18,6 +18,7 @@ import type {
   PublicBookingSlot,
   RoomType,
 } from '../types/booking.ts';
+import type { HolidayCalendar } from '../utils/calendar.ts';
 import {
   buildOutOfHoursWhatsAppUrl,
   findConflictingBookings,
@@ -34,6 +35,8 @@ import { SignaturePad } from './SignaturePad.tsx';
 
 interface BookingFormProps {
   slots: PublicBookingSlot[];
+  holidays: HolidayCalendar;
+  operationalHolidayOverrides: readonly string[];
   whatsappNumber: string;
   googleFormUrl: string;
   preset: {
@@ -76,6 +79,8 @@ const PARTICIPANT_TYPES: ParticipantType[] = [
 
 export function BookingForm({
   slots,
+  holidays,
+  operationalHolidayOverrides,
   whatsappNumber,
   googleFormUrl,
   preset,
@@ -166,13 +171,17 @@ export function BookingForm({
     const keys = getDateRangeKeys(startDate, endDate);
     const issues: string[] = [];
     for (const k of keys) {
-      const info = getDayOperationalInfo(k);
+      const info = getDayOperationalInfo(
+        k,
+        holidays,
+        operationalHolidayOverrides,
+      );
       if (!info.isOperational && info.reason) {
         issues.push(`${k}: ${info.reason}`);
       }
     }
     return issues;
-  }, [startDate, endDate]);
+  }, [startDate, endDate, holidays, operationalHolidayOverrides]);
 
   const timeRangeValid = useMemo(() => {
     return timeToMinutes(startTime) < timeToMinutes(endTime);

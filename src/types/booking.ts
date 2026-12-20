@@ -101,6 +101,7 @@ export interface PublicHubSettings {
 export interface AdminHubSettings extends PublicHubSettings {
   googleSheetWebhookUrl: string;
   googleSpreadsheetId?: string;
+  operationalHolidayOverrides?: string[];
   autoResponseRejectedTemplate?: string;
   autoResponseRescheduleTemplate?: string;
 }

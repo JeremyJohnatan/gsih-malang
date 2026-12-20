@@ -89,6 +89,13 @@ export const TANGGAL_MERAH_2027: Record<string, string> = {
   '2027-01-01': 'Tahun Baru 2027 Masehi',
 };
 
+export const FALLBACK_HOLIDAYS: Record<string, string> = {
+  ...TANGGAL_MERAH_2026,
+  ...TANGGAL_MERAH_2027,
+};
+
+export type HolidayCalendar = Record<string, string>;
+
 export const INDONESIAN_DAYS = [
   'Minggu',
   'Senin',
@@ -119,6 +126,14 @@ export function toDateKey(date: Date): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export function parseDateKey(dateStr: string): Date {
@@ -160,7 +175,11 @@ export function formatSubmittedTimestamp(iso: string): string {
   return `${map.day} ${monthShort}, ${map.hour}:${map.minute} WIB`;
 }
 
-export function getDayOperationalInfo(dateStr: string): {
+export function getDayOperationalInfo(
+  dateStr: string,
+  holidays: HolidayCalendar = FALLBACK_HOLIDAYS,
+  operationalHolidayOverrides: readonly string[] = [],
+): {
   isOperational: boolean;
   reason?: string;
   isWeekend: boolean;
@@ -169,8 +188,9 @@ export function getDayOperationalInfo(dateStr: string): {
   const d = parseDateKey(dateStr);
   const day = d.getDay();
   const isWeekend = day === 0 || day === 6;
-  const holidayName =
-    TANGGAL_MERAH_2026[dateStr] || TANGGAL_MERAH_2027[dateStr];
+  const holidayName = operationalHolidayOverrides.includes(dateStr)
+    ? undefined
+    : holidays[dateStr];
 
   if (holidayName) {
     return {

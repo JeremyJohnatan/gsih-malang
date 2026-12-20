@@ -18,10 +18,12 @@ import {
   getDateRangeKeys,
   getDayOperationalInfo,
   getMaxBookingCapacity,
+  isValidDateKey,
   timeToMinutes,
   toDateKey,
 } from '../utils/calendar.ts';
 import { evaluatePasscodeStrength } from '../utils/passcode.ts';
+import { getIndonesianHolidayCalendar } from './indonesianHolidays.ts';
 import {
   DEFAULT_MALANG_SPREADSHEET_ID,
   DEFAULT_SETTINGS,
@@ -63,12 +65,13 @@ async function resolveSessionSecret(existingConfig?: StoredConfig): Promise<stri
 }
 
 function toPublicSlot(b: BookingRecord): PublicBookingSlot {
-  const isApproved = b.status === 'Approved';
+  const isPubliclyVisible =
+    b.status === 'Approved' || b.status === 'Upcoming' || b.status === 'Done';
   return {
     id: b.id,
     bookingCode: b.bookingCode,
-    organizationName: isApproved ? b.organizationName : '***',
-    eventName: isApproved ? b.eventName : '***',
+    organizationName: isPubliclyVisible ? b.organizationName : '***',
+    eventName: isPubliclyVisible ? b.eventName : '***',
     eventType: b.eventType,
     startDate: b.startDate,
     endDate: b.endDate,
@@ -406,6 +409,17 @@ function isValidSheetSyncRow(row: SheetSyncRow): boolean {
   );
 }
 
+function normalizeSheetMatchName(value: unknown): string {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function normalizeSheetMatchDate(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  const match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return raw;
+  return `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+}
+
 function sheetRowToRecord(
   row: SheetSyncRow,
   existing: BookingRecord | null,
@@ -413,16 +427,31 @@ function sheetRowToRecord(
 ): BookingRecord {
   const base: BookingRecord =
     existing ??
-    ({
+    {
       id: crypto.randomUUID(),
       bookingCode,
       createdAt: new Date().toISOString(),
+      organizationName: 'Mitra GSIH Malang',
+      eventName: row.eventName,
+      eventType: 'Workshop',
+      eventDescription: '',
+      startDate: row.startDate,
+      endDate: row.startDate,
+      startTime: row.startTime,
+      endTime: row.endTime,
+      participantCount: 1,
+      picGsih: 'Frontdesk',
+      room: 'All Area',
+      participantType: 'Open for Public',
+      renterName: 'PIC Partner',
+      renterPhone: '-',
+      renterEmail: 'partner@garudaspark.id',
+      documentUrl: '',
       agreedTerms: true,
       signatureDataUrl: '',
-      googleCalendarEventId: undefined,
-      googleCalendarHtmlLink: undefined,
-      adminNote: undefined,
-    } as BookingRecord);
+      status: 'Need Approval',
+      spreadsheetSynced: true,
+    };
 
   const room = mapSheetSpaceToRoom(row.space);
   const startDate = String(row.startDate);
@@ -438,8 +467,7 @@ function sheetRowToRecord(
     bookingCode,
     organizationName: String(row.organizer || '').trim() || base.organizationName,
     eventName: String(row.eventName || '').trim() || base.eventName,
-    eventDescription:
-      row.eventDescription !== undefined ? row.eventDescription : base.eventDescription,
+    eventDescription: String(row.eventDescription ?? base.eventDescription),
     eventType: matchEnumValue(row.eventType, VALID_EVENT_TYPES, base.eventType),
     startDate,
     endDate,
@@ -447,7 +475,7 @@ function sheetRowToRecord(
     endTime,
     participantCount:
       Number(row.targetParticipant) > 0 ? Number(row.targetParticipant) : base.participantCount,
-    picGsih: matchEnumValue(row.picGsih, VALID_PICS, base.picGsih),
+    picGsih: matchEnumValue(row.picGsih, VALID_PICS, base.picGsih || 'Frontdesk'),
     room,
     layout: room === 'Meeting Room' ? undefined : base.layout,
     participantType: row.participantType
@@ -456,8 +484,7 @@ function sheetRowToRecord(
     renterName: String(row.renterName || '').trim() || base.renterName,
     renterPhone: String(row.renterPhone || '').trim() || base.renterPhone,
     renterEmail: String(row.renterEmail || '').trim() || base.renterEmail,
-    documentUrl:
-      row.documentUrl !== undefined ? row.documentUrl : base.documentUrl,
+    documentUrl: String(row.documentUrl ?? base.documentUrl),
     status: normalizeLegacyBookingStatus(row.status),
     spreadsheetSynced: true,
   };
@@ -470,62 +497,161 @@ interface SheetSyncSummary {
   skipped: number;
   totalRows: number;
   bookings: BookingRecord[];
+  dryRun?: boolean;
+  confirmationRequired?: boolean;
+  deletionCount?: number;
+  syncedCount?: number;
+  error?: string;
 }
 
-async function reconcileSheetEvents(rawEvents: unknown[]): Promise<SheetSyncSummary> {
+async function reconcileSheetEvents(
+  rawEvents: unknown[],
+  options: { dryRun?: boolean; confirmDelete?: boolean } = {},
+): Promise<SheetSyncSummary> {
+  const inputRows = Array.isArray(rawEvents) ? rawEvents : [];
+  console.log(`[sheet-sync] events received: ${inputRows.length}`);
+
+  const bookings = await getBookings();
+  if (inputRows.length === 0) {
+    return {
+      updated: [],
+      created: [],
+      deleted: [],
+      skipped: 0,
+      totalRows: 0,
+      bookings,
+      dryRun: options.dryRun,
+      error: 'Sheet tidak memiliki event valid; sinkronisasi dibatalkan tanpa perubahan.',
+    };
+  }
+
   const rows = (Array.isArray(rawEvents) ? rawEvents : []).filter(
     (r): r is SheetSyncRow => isValidSheetSyncRow(r as SheetSyncRow),
   );
-  const skipped = (Array.isArray(rawEvents) ? rawEvents.length : 0) - rows.length;
+  const skippedInvalid = inputRows.length - rows.length;
+  if (rows.length === 0) {
+    return {
+      updated: [],
+      created: [],
+      deleted: [],
+      skipped: skippedInvalid,
+      totalRows: 0,
+      bookings,
+      dryRun: options.dryRun,
+      error: 'Tidak ada baris sheet valid; sinkronisasi dibatalkan tanpa perubahan.',
+    };
+  }
 
-  const bookings = await getBookings();
   const byCode = new Map(
     bookings.map((b) => [b.bookingCode.trim().toUpperCase(), b] as const),
   );
-  const sheetCodes = new Set<string>();
+  const presentBookingIds = new Set<string>();
   const updated: string[] = [];
   const created: string[] = [];
-  let skippedNoCode = 0;
+  const plannedUpdates: BookingRecord[] = [];
+  const plannedCreates: BookingRecord[] = [];
+  let skipped = skippedInvalid;
+  const codePool = [...bookings];
 
   for (const row of rows) {
     const code = String(row.bookingCode || '').trim();
-    if (!code) {
-      skippedNoCode += 1;
+    const codeMatch = code ? byCode.get(code.toUpperCase()) ?? null : null;
+    let existing = codeMatch;
+
+    if (existing && presentBookingIds.has(existing.id)) {
+      presentBookingIds.add(existing.id);
+      skipped += 1;
       continue;
     }
-    const key = code.toUpperCase();
-    sheetCodes.add(key);
-    const existing = byCode.get(key) ?? null;
-    const record = sheetRowToRecord(row, existing, code);
+
+    if (!existing) {
+      const fallbackCandidates = bookings.filter(
+        (b) =>
+          !b.id.startsWith('seed-') &&
+          normalizeSheetMatchName(b.eventName) === normalizeSheetMatchName(row.eventName) &&
+          normalizeSheetMatchDate(b.startDate) === normalizeSheetMatchDate(row.startDate) &&
+          String(b.startTime || '').trim() === String(row.startTime || '').trim(),
+      );
+
+      if (fallbackCandidates.length > 1) {
+        fallbackCandidates.forEach((b) => presentBookingIds.add(b.id));
+        skipped += 1;
+        continue;
+      }
+
+      if (fallbackCandidates.length === 1) {
+        existing = fallbackCandidates[0];
+        if (presentBookingIds.has(existing.id)) {
+          presentBookingIds.add(existing.id);
+          skipped += 1;
+          continue;
+        }
+      }
+    }
+
+    if (existing) presentBookingIds.add(existing.id);
+    const resolvedCode =
+      code ||
+      existing?.bookingCode ||
+      generateUniqueBookingCode(row.startDate, codePool);
+    const record = sheetRowToRecord(row, existing, resolvedCode);
     if (existing) {
-      await updateBooking(record);
-      updated.push(code);
+      plannedUpdates.push(record);
+      updated.push(resolvedCode);
     } else {
-      await createBooking(record);
-      created.push(code);
+      plannedCreates.push(record);
+      codePool.push(record);
+      created.push(resolvedCode);
     }
   }
 
-  // Hapus booking yang sebelumnya tersinkron ke sheet tapi barisnya sudah dihapus di sheet.
-  // Booking lokal (belum pernah tersinkron) dan data contoh (seed-) tidak pernah dihapus.
-  const deleted: string[] = [];
-  for (const b of bookings) {
-    if (
-      b.spreadsheetSynced &&
-      !b.id.startsWith('seed-') &&
-      !sheetCodes.has(b.bookingCode.trim().toUpperCase())
-    ) {
-      await deleteBooking(b.id);
-      deleted.push(b.bookingCode);
-    }
-  }
+  const syncedBookings = bookings.filter(
+    (b) => b.spreadsheetSynced === true && !b.id.startsWith('seed-'),
+  );
+  const deleteCandidates = syncedBookings.filter(
+    (b) => !presentBookingIds.has(b.id),
+  );
+  const deletionThresholdExceeded =
+    syncedBookings.length > 0 &&
+    deleteCandidates.length / syncedBookings.length > 0.3;
+  const confirmationRequired =
+    deletionThresholdExceeded && !options.confirmDelete;
+  const deleted = deleteCandidates.map((b) => b.bookingCode);
 
-  return {
+  console.log(
+    '[sheet-sync] deletion candidate IDs:',
+    JSON.stringify(deleteCandidates.map((b) => b.id)),
+  );
+
+  const summary: SheetSyncSummary = {
     updated,
     created,
     deleted,
-    skipped: skipped + skippedNoCode,
+    skipped,
     totalRows: rows.length,
+    bookings,
+    dryRun: options.dryRun,
+    confirmationRequired,
+    deletionCount: deleteCandidates.length,
+    syncedCount: syncedBookings.length,
+  };
+
+  if (options.dryRun || (confirmationRequired && !options.confirmDelete)) {
+    return summary;
+  }
+
+  for (const record of plannedUpdates) {
+    await updateBooking(record);
+  }
+  for (const record of plannedCreates) {
+    await createBooking(record);
+  }
+  for (const booking of deleteCandidates) {
+    await deleteBooking(booking.id);
+  }
+
+  return {
+    ...summary,
     bookings: await getBookings(),
   };
 }
@@ -556,13 +682,21 @@ export function createApiApp(): express.Express {
   app.get(
     '/api/public/overview',
     asyncHandler(async (_req, res) => {
-      const [bookings, config] = await Promise.all([getBookings(), getConfig()]);
+      const [bookings, config, holidayCalendar] = await Promise.all([
+        getBookings(),
+        getConfig(),
+        getIndonesianHolidayCalendar(),
+      ]);
       const publicSlots = bookings
         .filter((b) => b.status !== 'Rejected' && b.status !== 'Canceled')
         .map(toPublicSlot);
 
       res.json({
         slots: publicSlots,
+        holidays: holidayCalendar.holidays,
+        holidayCalendarSource: holidayCalendar.source,
+        operationalHolidayOverrides:
+          config.settings.operationalHolidayOverrides || [],
         settings: {
           whatsappNumber: config.settings.whatsappNumber,
           googleFormUrl: config.settings.googleFormUrl,
@@ -626,8 +760,16 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: 'Rentang tanggal event maksimal 14 hari per pengajuan.' });
         return;
       }
+      const [holidayCalendar, config] = await Promise.all([
+        getIndonesianHolidayCalendar(),
+        getConfig(),
+      ]);
       for (const dayKey of rangeKeys) {
-        const opInfo = getDayOperationalInfo(dayKey);
+        const opInfo = getDayOperationalInfo(
+          dayKey,
+          holidayCalendar.holidays,
+          config.settings.operationalHolidayOverrides,
+        );
         if (!opInfo.isOperational) {
           res.status(400).json({
             error: `Tanggal ${dayKey} bukan hari operasional (${opInfo.reason}). Silakan hubungi pengelola via WhatsApp untuk kegiatan di luar jam operasional.`,
@@ -715,7 +857,7 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const [existing, config] = await Promise.all([getBookings(), getConfig()]);
+      const existing = await getBookings();
       const conflicts = findConflictingBookings(existing, {
         room,
         startDate,
@@ -1326,8 +1468,27 @@ export function createApiApp(): express.Express {
     '/api/admin/bookings/sync-from-sheet',
     requireAdmin,
     asyncHandler(async (req, res) => {
-      const body = (req.body || {}) as { events?: unknown[] };
-      const summary = await reconcileSheetEvents(body.events ?? []);
+      const body = (req.body || {}) as {
+        events?: unknown[];
+        dryRun?: boolean;
+        confirmDelete?: boolean;
+      };
+      const summary = await reconcileSheetEvents(body.events ?? [], {
+        dryRun: body.dryRun === true,
+        confirmDelete: body.confirmDelete === true,
+      });
+      if (summary.error) {
+        res.status(400).json({ ok: false, ...summary });
+        return;
+      }
+      if (summary.confirmationRequired && !summary.dryRun && !body.confirmDelete) {
+        res.status(409).json({
+          ok: false,
+          error: 'Penghapusan melebihi 30% booking tersinkron. Konfirmasi eksplisit diperlukan.',
+          ...summary,
+        });
+        return;
+      }
       res.json({ ok: true, ...summary });
     }),
   );
@@ -1349,6 +1510,21 @@ export function createApiApp(): express.Express {
       }
       const body = (req.body || {}) as { events?: unknown[] };
       const summary = await reconcileSheetEvents(body.events ?? []);
+      if (summary.error) {
+        res.status(400).json({ ok: false, ...summary });
+        return;
+      }
+      if (summary.confirmationRequired) {
+        console.warn(
+          `[sheet-hook] sync blocked: ${summary.deletionCount} of ${summary.syncedCount} synced bookings would be deleted.`,
+        );
+        res.status(409).json({
+          ok: false,
+          error: 'Sinkronisasi hook dibatalkan karena kandidat penghapusan melebihi 30%.',
+          ...summary,
+        });
+        return;
+      }
       res.json({ ok: true, ...summary });
     }),
   );
@@ -1387,6 +1563,22 @@ export function createApiApp(): express.Express {
       const autoResponseRescheduleTemplate =
         String(body.autoResponseRescheduleTemplate || '').trim() ||
         DEFAULT_SETTINGS.autoResponseRescheduleTemplate;
+      const rawHolidayOverrides: unknown =
+        body.operationalHolidayOverrides;
+
+      if (
+        rawHolidayOverrides !== undefined &&
+        (!Array.isArray(rawHolidayOverrides) ||
+          rawHolidayOverrides.length > 500 ||
+          rawHolidayOverrides.some(
+            (date) => !isValidDateKey(date),
+          ))
+      ) {
+        res.status(400).json({
+          error: 'Daftar pengecualian tanggal merah tidak valid.',
+        });
+        return;
+      }
 
       if (!whatsappNumber || whatsappNumber.length < 9) {
         res.status(400).json({ error: 'Nomor WhatsApp Pengelola tidak valid.' });
@@ -1420,11 +1612,16 @@ export function createApiApp(): express.Express {
       }
 
       const config = await getConfig();
+      const operationalHolidayOverrides =
+        rawHolidayOverrides === undefined
+          ? config.settings.operationalHolidayOverrides || []
+          : [...new Set(rawHolidayOverrides.map((date) => String(date)))];
       config.settings = {
         whatsappNumber,
         googleFormUrl,
         googleSheetWebhookUrl,
         googleSpreadsheetId,
+        operationalHolidayOverrides,
         autoResponseTemplate,
         autoResponseRejectedTemplate,
         autoResponseRescheduleTemplate,

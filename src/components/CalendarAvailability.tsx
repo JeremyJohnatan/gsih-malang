@@ -10,7 +10,10 @@ import {
   Plus,
   Users,
 } from 'lucide-react';
-import type { PublicBookingSlot, RoomType } from '../types/booking.ts';
+import type {
+  PublicBookingSlot,
+  RoomType,
+} from '../types/booking.ts';
 import {
   buildOutOfHoursWhatsAppUrl,
   findConflictingBookings,
@@ -19,12 +22,16 @@ import {
   getDayOperationalInfo,
   HOURLY_TIMELINE_SLOTS,
   INDONESIAN_MONTHS,
+  type HolidayCalendar,
   toDateKey,
 } from '../utils/calendar.ts';
 
 interface CalendarAvailabilityProps {
   slots: PublicBookingSlot[];
   loading: boolean;
+  holidays: HolidayCalendar;
+  operationalHolidayOverrides: readonly string[];
+  holidayCalendarSource: 'loading' | 'google' | 'fallback';
   whatsappNumber: string;
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
@@ -59,6 +66,9 @@ function getMonthGridDays(year: number, monthIndex: number): Date[] {
 export function CalendarAvailability({
   slots,
   loading,
+  holidays,
+  operationalHolidayOverrides,
+  holidayCalendarSource,
   whatsappNumber,
   selectedDate,
   onSelectDate,
@@ -123,8 +133,13 @@ export function CalendarAvailability({
   }, [monthDays, filteredSlots]);
 
   const selectedDayInfo = useMemo(
-    () => getDayOperationalInfo(selectedDate),
-    [selectedDate],
+    () =>
+      getDayOperationalInfo(
+        selectedDate,
+        holidays,
+        operationalHolidayOverrides,
+      ),
+    [selectedDate, holidays, operationalHolidayOverrides],
   );
 
   const selectedDaySlots = useMemo(() => {
@@ -193,6 +208,20 @@ export function CalendarAvailability({
           <p className="mt-1 text-sm text-slate-600">
             Pilih tanggal untuk melihat ruangan yang sudah terbooking serta slot jam yang masih tersedia (09:00–18:00 WIB).
           </p>
+          <p
+            role={holidayCalendarSource === 'fallback' ? 'status' : undefined}
+            className={`mt-1 text-xs ${
+              holidayCalendarSource === 'fallback'
+                ? 'text-amber-700'
+                : 'text-slate-500'
+            }`}
+          >
+            {holidayCalendarSource === 'loading'
+              ? 'Memuat tanggal merah nasional...'
+              : holidayCalendarSource === 'google'
+                ? 'Tanggal merah nasional dan cuti bersama mengikuti Kalender Google Indonesia.'
+                : 'Kalender Google belum tersedia; sementara memakai daftar tanggal merah bawaan (2026–2027).'}
+          </p>
         </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
@@ -241,7 +270,11 @@ export function CalendarAvailability({
           {mobileStripDays.map((d) => {
             const key = toDateKey(d);
             const isSelected = key === selectedDate;
-            const op = getDayOperationalInfo(key);
+            const op = getDayOperationalInfo(
+              key,
+              holidays,
+              operationalHolidayOverrides,
+            );
             const count = slots.filter(
               (s) => s.startDate <= key && key <= s.endDate,
             ).length;
@@ -250,6 +283,8 @@ export function CalendarAvailability({
               <button
                 key={key}
                 type="button"
+                aria-label={`${formatIndonesianDate(key)}${op.holidayName ? `, ${op.holidayName}` : ''}`}
+                title={op.holidayName || undefined}
                 onClick={() => {
                   onSelectDate(key);
                   setViewYear(d.getFullYear());
@@ -345,13 +380,19 @@ export function CalendarAvailability({
                 const isCurrentMonth = dayObj.getMonth() === viewMonth;
                 const isSelected = key === selectedDate;
                 const isToday = key === todayKey;
-                const opInfo = getDayOperationalInfo(key);
+                const opInfo = getDayOperationalInfo(
+                  key,
+                  holidays,
+                  operationalHolidayOverrides,
+                );
                 const daySlots = slotsByDate.get(key) || [];
 
                 return (
                   <button
                     key={key}
                     type="button"
+                    aria-label={`${formatIndonesianDate(key)}${opInfo.holidayName ? `, ${opInfo.holidayName}` : ''}`}
+                    title={opInfo.holidayName || undefined}
                     onClick={() => {
                       onSelectDate(key);
                       setActiveSlotDetail(null);
@@ -379,20 +420,23 @@ export function CalendarAvailability({
                         {dayObj.getDate()}
                       </span>
                       {opInfo.holidayName && isCurrentMonth && (
-                        <span className="hidden sm:inline text-[10px] font-medium text-rose-600 truncate max-w-[65%]">
-                          Libur
+                        <span className="hidden sm:inline text-[10px] font-medium text-rose-600 truncate max-w-[65%]" title={opInfo.holidayName}>
+                          {opInfo.holidayName}
                         </span>
                       )}
                     </div>
 
                     <div className="mt-1 space-y-1 overflow-hidden">
                       {daySlots.slice(0, 2).map((ev) => {
-                        const isApproved = ev.status === 'Approved';
+                        const isPubliclyVisible =
+                          ev.status === 'Approved' ||
+                          ev.status === 'Upcoming' ||
+                          ev.status === 'Done';
                         return (
                           <div
                             key={ev.id}
                             title={
-                              isApproved
+                              isPubliclyVisible
                                 ? `${ev.eventName} · ${ev.organizationName} (${ev.startTime}–${ev.endTime} WIB)`
                                 : `*** · ${ev.room} (${ev.startTime}–${ev.endTime} WIB)`
                             }
@@ -407,7 +451,7 @@ export function CalendarAvailability({
                             <span className="hidden sm:inline font-mono tabular-nums">
                               {ev.startTime}{' '}
                             </span>
-                            {isApproved ? ev.eventName : `*** · ${ev.room}`}
+                            {isPubliclyVisible ? ev.eventName : `*** · ${ev.room}`}
                           </div>
                         );
                       })}
@@ -528,7 +572,10 @@ export function CalendarAvailability({
                 ) : (
                   <div className="space-y-2.5">
                     {selectedDaySlots.map((ev) => {
-                      const isApproved = ev.status === 'Approved';
+                    const isPubliclyVisible =
+                      ev.status === 'Approved' ||
+                      ev.status === 'Upcoming' ||
+                      ev.status === 'Done';
                       return (
                         <button
                           key={ev.id}
@@ -543,11 +590,11 @@ export function CalendarAvailability({
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
                               <p className="text-sm font-bold text-slate-900 truncate">
-                                {isApproved ? ev.eventName : '***'}
+                                {isPubliclyVisible ? ev.eventName : '***'}
                               </p>
                               <p className="mt-0.5 text-xs text-slate-600">
                                 <span className="font-medium text-slate-700">
-                                  {isApproved ? ev.organizationName : '***'}
+                                  {isPubliclyVisible ? ev.organizationName : '***'}
                                 </span>{' '}
                                 · {ev.room}
                               </p>
@@ -562,7 +609,7 @@ export function CalendarAvailability({
                             </span>
                           </div>
                           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                            {isApproved ? (
+                            {isPubliclyVisible ? (
                               <>
                                 <span>{ev.eventType}</span>
                                 <span aria-hidden="true">·</span>
@@ -612,9 +659,9 @@ export function CalendarAvailability({
                               </div>
                               <div>
                                 <strong className="text-slate-800">Organizer:</strong>{' '}
-                                {isApproved ? ev.organizationName : '***'}
+                                {isPubliclyVisible ? ev.organizationName : '***'}
                               </div>
-                              {isApproved && (
+                              {isPubliclyVisible && (
                                 <>
                                   <div>
                                     <strong className="text-slate-800">PIC GSIH:</strong>{' '}

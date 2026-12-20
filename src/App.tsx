@@ -6,7 +6,12 @@ import type {
   PublicHubSettings,
   RoomType,
 } from './types/booking.ts';
-import { getDayOperationalInfo, toDateKey } from './utils/calendar.ts';
+import {
+  FALLBACK_HOLIDAYS,
+  getDayOperationalInfo,
+  type HolidayCalendar,
+  toDateKey,
+} from './utils/calendar.ts';
 import { TopNav, type AppSection } from './components/TopNav.tsx';
 import { HeroSection } from './components/HeroSection.tsx';
 import { WalkInSection } from './components/WalkInSection.tsx';
@@ -16,11 +21,17 @@ import { BookingForm } from './components/BookingForm.tsx';
 import { ConfirmationModal } from './components/ConfirmationModal.tsx';
 import { PengelolaPanel } from './components/PengelolaPanel.tsx';
 
-function getInitialOperationalDate(): string {
+function getInitialOperationalDate(
+  holidays: HolidayCalendar = FALLBACK_HOLIDAYS,
+  operationalHolidayOverrides: readonly string[] = [],
+): string {
   const cursor = new Date();
   for (let i = 0; i < 14; i += 1) {
     const key = toDateKey(cursor);
-    if (getDayOperationalInfo(key).isOperational) {
+    if (
+      getDayOperationalInfo(key, holidays, operationalHolidayOverrides)
+        .isOperational
+    ) {
       return key;
     }
     cursor.setDate(cursor.getDate() + 1);
@@ -32,6 +43,13 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<AppSection>('jadwal');
   const [slots, setSlots] = useState<PublicBookingSlot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(true);
+  const [holidays, setHolidays] =
+    useState<HolidayCalendar>(FALLBACK_HOLIDAYS);
+  const [operationalHolidayOverrides, setOperationalHolidayOverrides] =
+    useState<string[]>([]);
+  const [holidayCalendarSource, setHolidayCalendarSource] = useState<
+    'loading' | 'google' | 'fallback'
+  >('loading');
   const [hubSettings, setHubSettings] = useState<PublicHubSettings>({
     whatsappNumber: '6285113791454',
     googleFormUrl: '',
@@ -62,10 +80,19 @@ export default function App() {
       if (!res.ok) return;
       const data = (await res.json()) as {
         slots?: PublicBookingSlot[];
+        holidays?: HolidayCalendar;
+        holidayCalendarSource?: 'google' | 'fallback';
+        operationalHolidayOverrides?: string[];
         settings?: PublicHubSettings;
       };
       if (data.slots) setSlots(data.slots);
+      if (data.holidays) setHolidays(data.holidays);
+      setOperationalHolidayOverrides(data.operationalHolidayOverrides || []);
+      setHolidayCalendarSource(data.holidayCalendarSource || 'fallback');
       if (data.settings) setHubSettings(data.settings);
+    } catch (error) {
+      console.error('Gagal memuat kalender tanggal merah.', error);
+      setHolidayCalendarSource('fallback');
     } finally {
       setLoadingSlots(false);
     }
@@ -95,9 +122,13 @@ export default function App() {
 
   function handleSelectRoom(room: RoomType) {
     setBookingPreset({
-      date: getDayOperationalInfo(selectedDate).isOperational
+      date: getDayOperationalInfo(
+        selectedDate,
+        holidays,
+        operationalHolidayOverrides,
+      ).isOperational
         ? selectedDate
-        : getInitialOperationalDate(),
+        : getInitialOperationalDate(holidays, operationalHolidayOverrides),
       room,
       startTime: '09:00',
       endTime: '12:00',
@@ -132,6 +163,9 @@ export default function App() {
         <CalendarAvailability
           slots={slots}
           loading={loadingSlots}
+          holidays={holidays}
+          operationalHolidayOverrides={operationalHolidayOverrides}
+          holidayCalendarSource={holidayCalendarSource}
           whatsappNumber={hubSettings.whatsappNumber}
           selectedDate={selectedDate}
           onSelectDate={setSelectedDate}
@@ -142,6 +176,8 @@ export default function App() {
 
         <BookingForm
           slots={slots}
+          holidays={holidays}
+          operationalHolidayOverrides={operationalHolidayOverrides}
           whatsappNumber={hubSettings.whatsappNumber}
           googleFormUrl={hubSettings.googleFormUrl}
           preset={bookingPreset}
@@ -172,6 +208,8 @@ export default function App() {
 
       <PengelolaPanel
         isOpen={pengelolaOpen}
+        holidays={holidays}
+        operationalHolidayOverrides={operationalHolidayOverrides}
         refreshTrigger={bookingRefreshKey}
         onClose={() => setPengelolaOpen(false)}
         onBookingsChanged={loadOverview}
