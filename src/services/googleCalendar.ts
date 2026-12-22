@@ -30,9 +30,44 @@ provider.setCustomParameters({
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+const GOOGLE_TOKEN_STORAGE_KEY = 'gsih-google-access-token';
+const GOOGLE_TOKEN_MAX_AGE_MS = 50 * 60 * 1000;
+
+function readCachedGoogleToken(): string | null {
+  try {
+    const stored = sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+    if (!stored) return null;
+
+    const cached = JSON.parse(stored) as { token?: string; storedAt?: number };
+    if (
+      typeof cached.token !== 'string' ||
+      typeof cached.storedAt !== 'number' ||
+      cached.storedAt > Date.now() ||
+      Date.now() - cached.storedAt >= GOOGLE_TOKEN_MAX_AGE_MS
+    ) {
+      sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+      return null;
+    }
+
+    return cached.token;
+  } catch {
+    return null;
+  }
+}
+
+function cacheGoogleToken(token: string): void {
+  sessionStorage.setItem(
+    GOOGLE_TOKEN_STORAGE_KEY,
+    JSON.stringify({ token, storedAt: Date.now() }),
+  );
+  cachedAccessToken = token;
+}
+
+cachedAccessToken = readCachedGoogleToken();
 
 export function clearCachedGoogleToken(): void {
   cachedAccessToken = null;
+  sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
 }
 
 export function initGoogleCalendarAuth(
@@ -65,8 +100,8 @@ export async function signInGoogleCalendar(): Promise<{
     if (!credential?.accessToken) {
       throw new Error('Gagal mendapatkan izin akses Google Workspace.');
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    cacheGoogleToken(credential.accessToken);
+    return { user: result.user, accessToken: credential.accessToken };
   } finally {
     isSigningIn = false;
   }
@@ -78,7 +113,7 @@ export function getGoogleCalendarToken(): string | null {
 
 export async function signOutGoogleCalendar(): Promise<void> {
   await auth.signOut();
-  cachedAccessToken = null;
+  clearCachedGoogleToken();
 }
 
 function buildEventSummary(booking: BookingRecord): string {

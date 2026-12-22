@@ -582,6 +582,7 @@ export function PengelolaPanel({
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'Semua' | BookingStatus>('Semua');
+  const [bookingSort, setBookingSort] = useState<'newest' | 'oldest' | 'name-asc' | 'name-desc'>('newest');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDetail, setSelectedDetail] = useState<BookingRecord | null>(null);
 
@@ -1554,11 +1555,16 @@ export function PengelolaPanel({
         return true;
       })
       .sort((a, b) => {
-        const timeDiff = (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0);
-        if (timeDiff !== 0) return timeDiff;
+        if (bookingSort === 'name-asc' || bookingSort === 'name-desc') {
+          const nameDiff = a.eventName.localeCompare(b.eventName, 'id');
+          if (nameDiff !== 0) return bookingSort === 'name-asc' ? nameDiff : -nameDiff;
+        } else {
+          const timeDiff = (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0);
+          if (timeDiff !== 0) return bookingSort === 'newest' ? -timeDiff : timeDiff;
+        }
         return a.bookingCode.localeCompare(b.bookingCode);
       });
-  }, [bookings, statusFilter, searchQuery]);
+  }, [bookings, statusFilter, searchQuery, bookingSort]);
 
   const upcomingHolidayEntries = useMemo(
     () =>
@@ -1983,6 +1989,20 @@ export function PengelolaPanel({
                     {st}
                   </option>
                 ))}
+              </select>
+
+              <select
+                value={bookingSort}
+                onChange={(e) =>
+                  setBookingSort(e.target.value as typeof bookingSort)
+                }
+                aria-label="Urutkan booking"
+                className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+              >
+                <option value="newest">Terbaru</option>
+                <option value="oldest">Terlama</option>
+                <option value="name-asc">Nama Acara (A-Z)</option>
+                <option value="name-desc">Nama Acara (Z-A)</option>
               </select>
             </div>
 

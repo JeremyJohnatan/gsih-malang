@@ -27,6 +27,17 @@ hours and uses the built-in 2026-2027 dates if Google is temporarily
 unavailable; the calendar page indicates when it is using this fallback.
 Booking submissions are checked against the same holiday calendar on the
 server.
+
+## Maintenance mode
+
+To show the maintenance page while the Vercel deployment is still available,
+add `VITE_MAINTENANCE_MODE` as an Environment Variable in Vercel and set it to
+`true`, then redeploy. The public site will show the maintenance message and
+API routes will return `503` responses (the health endpoint remains available).
+
+To restore the site, set the variable to `false` or remove it, then redeploy
+again. This does not work if the Vercel project itself is disabled or Vercel is
+unavailable; that requires a separately hosted fallback page.
 In the admin panel, a holiday can be marked operational; these exceptions are
 saved with the hub settings and apply to public booking validation. Weekends
 remain non-operational.

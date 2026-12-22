@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { CalendarClock, Lock } from 'lucide-react';
 import type {
   BookingRecord,
   PublicBookingSlot,
@@ -20,6 +20,8 @@ import { RoomShowcase } from './components/RoomShowcase.tsx';
 import { BookingForm } from './components/BookingForm.tsx';
 import { ConfirmationModal } from './components/ConfirmationModal.tsx';
 import { PengelolaPanel } from './components/PengelolaPanel.tsx';
+
+const isMaintenanceMode = import.meta.env.VITE_MAINTENANCE_MODE === 'true';
 
 function getInitialOperationalDate(
   holidays: HolidayCalendar = FALLBACK_HOLIDAYS,
@@ -99,8 +101,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isMaintenanceMode) return;
     loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (isMaintenanceMode) {
+      document.title = 'Sedang Dalam Perbaikan | GSIH Malang';
+    }
+  }, []);
 
   function scrollToSection(section: AppSection) {
     setActiveSection(section);
@@ -141,6 +150,28 @@ export default function App() {
     setSelectedDate(booking.startDate);
     setBookingRefreshKey((prev) => prev + 1);
     loadOverview();
+  }
+
+  if (isMaintenanceMode) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12 text-slate-900">
+        <section className="w-full max-w-xl rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm sm:p-12">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-50 text-[#006DB0]">
+            <CalendarClock className="h-8 w-8" aria-hidden="true" />
+          </div>
+          <p className="mt-6 text-sm font-bold uppercase tracking-[0.16em] text-[#006DB0]">
+            GSIH Malang
+          </p>
+          <h1 className="mt-3 text-3xl font-bold sm:text-4xl">
+            Website sedang dalam perbaikan
+          </h1>
+          <p className="mt-4 text-sm leading-6 text-slate-600 sm:text-base">
+            Kami sedang melakukan pemeliharaan agar layanan kembali berjalan
+            dengan baik. Mohon tunggu sebentar dan coba kembali nanti.
+          </p>
+        </section>
+      </main>
+    );
   }
 
   return (

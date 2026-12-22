@@ -679,6 +679,16 @@ export function createApiApp(): express.Express {
     }),
   );
 
+  app.use('/api', (_req, res, next) => {
+    if (process.env.VITE_MAINTENANCE_MODE === 'true') {
+      res.status(503).json({
+        error: 'Layanan sedang dalam perbaikan. Silakan coba kembali nanti.',
+      });
+      return;
+    }
+    next();
+  });
+
   app.get(
     '/api/public/overview',
     asyncHandler(async (_req, res) => {
